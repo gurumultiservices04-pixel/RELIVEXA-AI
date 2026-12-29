@@ -89,7 +89,15 @@ def overview(u: User = Depends(me), s: Session = Depends(db)):
     if u.role != "owner": raise HTTPException(403, "Owner only")
     return {"users": len(s.scalars(select(User.id)).all()), "projects": len(s.scalars(select(Project.id)).all())}
 
+@app.get("/api/admin/users")
+def users(u: User = Depends(me), s: Session = Depends(db)):
+    if u.role != "owner": raise HTTPException(403, "Owner only")
+    owned = s.scalars(select(Project.user_id)).all()
+    return [{"email": x.email, "role": x.role, "projects": owned.count(x.id)} for x in s.scalars(select(User).order_by(User.id))]
+
 class Door(BaseModel):   # all millimetres
+    kind: str = Field("door", pattern="^(door|table|shelf)$")
+    front_depth: float = Field(600, ge=150, le=1200)
     width: float = Field(900, ge=300, le=1500)
     height: float = Field(2100, ge=600, le=3000)
     thickness: float = Field(35, ge=18, le=80)
@@ -98,6 +106,16 @@ class Door(BaseModel):   # all millimetres
     depth: float = Field(8, ge=1, le=30)
 
 def layout(d: Door):
+    W, H, B, T, D = d.width, d.height, d.border, d.thickness, d.front_depth
+    if d.kind == "table":
+        if 2 * B >= min(W, D): raise HTTPException(422, "Legs are too large for this table")
+        legs = [(x, 0, z, B, H - T, B) for x in (0, W - B) for z in (0, D - B)]
+        return [(0, H - T, 0, W, T, D)] + legs, []
+    if d.kind == "shelf":
+        gap = (H - T) / d.panels
+        if gap - T < 100: raise HTTPException(422, "Too many shelf spaces for this height")
+        sides = [(0, 0, 0, T, H, D), (W - T, 0, 0, T, H, D)]
+        return sides + [(T, i * gap, 0, W - 2 * T, T, D) for i in range(d.panels + 1)], []
     ph = (d.height - d.border * (d.panels + 1)) / d.panels
     if d.width <= 2 * d.border + 50 or ph < 50: raise HTTPException(422, "Border or panel count too large for this door")
     if d.depth > d.thickness - 6: raise HTTPException(422, "Leave at least 6 mm under the carving")
@@ -136,7 +154,10 @@ def preview(d: Door): return {"boxes": layout(d)[0]}
 def stl(d):
     faces = [(0,2,1),(0,3,2),(4,5,6),(4,6,7),(0,1,5),(0,5,4),(1,2,6),(1,6,5),(2,3,7),(2,7,6),(3,0,4),(3,4,7)]
     r = ["solid door"]
-    for x, y, z, a, b, c in layout(d)[0]:
+    boxes = layout(d)[0]
+    if d.kind != "door":   # stand furniture upright in Z-up CAD software
+        boxes = [(x, d.front_depth - z - c, y, a, c, b) for x, y, z, a, b, c in boxes]
+    for x, y, z, a, b, c in boxes:
         v = [(x+i*a, y+j*b, z+k*c) for k in (0,1) for i,j in ((0,0),(1,0),(1,1),(0,1))]
         for f in faces:
             r.append("facet normal 0 0 0\nouter loop\n" + "".join("vertex %.3f %.3f %.3f\n" % v[i] for i in f) + "endloop\nendfacet")
@@ -150,6 +171,13 @@ def dxf(d):
         for a, b in zip(pts, pts[1:]):
             r += ["0","LINE","8","CUT","10",f"{a[0]:.3f}","20",f"{a[1]:.3f}","11",f"{b[0]:.3f}","21",f"{b[1]:.3f}"]
     return "\n".join(r + ["0", "ENDSEC", "0", "EOF"])
+
+def parts(d):
+    rows = ["part,length_mm,width_mm,thickness_mm"]
+    for i, box in enumerate(layout(d)[0], 1):
+        t, w, l = sorted(box[3:])
+        rows.append(f"{i},{l:.1f},{w:.1f},{t:.1f}")
+    return "\n".join(rows) + "\n"
 
 class CNC(BaseModel):
     controller: str = Field(pattern="^(grbl|mach3|linuxcnc)$")
@@ -169,6 +197,7 @@ def steps(a, b, s):
     return v + [b]
 
 def gcode(d, c):
+    if d.kind != "door": raise HTTPException(422, "G-code is for doors only")
     pockets = layout(d)[1]
     if d.width > c.travel_x or d.height > c.travel_y: raise HTTPException(422, "Door is larger than machine travel")
     if any(c.tool >= min(w, h) for _, _, w, h in pockets): raise HTTPException(422, "Tool too wide for a panel")
@@ -191,9 +220,10 @@ def file(text, name):
     return Response(text, media_type="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 @app.get("/api/doors/{pid}/export/{fmt}")
 def export(fmt: str, o=Depends(own)):
-    if fmt not in ("stl", "dxf"): raise HTTPException(404, "Unknown format")
+    if fmt not in ("stl", "dxf", "csv"): raise HTTPException(404, "Unknown format")
     p = o[0]; d = Door.model_validate_json(p.data)
-    return file(stl(d) if fmt == "stl" else dxf(d), f"door-{p.id}.{fmt}")
+    if fmt == "dxf" and d.kind != "door": raise HTTPException(422, "DXF is for doors only")
+    return file({"stl": stl, "dxf": dxf, "csv": parts}[fmt](d), f"{d.kind}-{p.id}.{fmt}")
 @app.post("/api/cnc/{pid}")
 def cnc(c: CNC, o=Depends(own)):
     p = o[0]
