@@ -15,15 +15,15 @@ engine = create_engine(URL, poolclass=NullPool)
 
 class Base(DeclarativeBase): pass
 class User(Base):
-    __tablename__ = "users"
+    __tablename__ = "rx_users"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(254), unique=True)
     pw: Mapped[str] = mapped_column(String(200))
     role: Mapped[str] = mapped_column(String(10), default="user")
 class Project(Base):
-    __tablename__ = "projects"
+    __tablename__ = "rx_projects"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("rx_users.id"), index=True)
     name: Mapped[str] = mapped_column(String(100))
     data: Mapped[str] = mapped_column(Text)
 Base.metadata.create_all(engine)
