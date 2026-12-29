@@ -29,6 +29,13 @@ class Project(Base):
 Base.metadata.create_all(engine)
 app = FastAPI(title="RELIVEXA AI")
 
+@app.middleware("http")
+async def restore_path(request, call_next):   # Vercel rewrites can replace the path with /api/index
+    p = request.query_params.get("__path")
+    if p is not None:
+        request.scope["path"] = "/api/" + p
+    return await call_next(request)
+
 def db():
     with Session(engine) as s: yield s
 
